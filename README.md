@@ -34,3 +34,10 @@ This project uses simulated ECG data and is intended for educational purposes on
 **Subaa Sri**  
 B.E. Biomedical Engineering  
 Interested in Biomedical Signal Processing, Python, and Healthcare Technology.
+
+
+## Live Demo
+
+Try the application here:
+
+[Launch ECG Signal Visualizer](https://ecg-signal-visualizer.streamlit.app/)
