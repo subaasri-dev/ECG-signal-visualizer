@@ -1,260 +1,340 @@
 
 import streamlit as st
 import numpy as np
+import pandas as pd
 import matplotlib.pyplot as plt
 from scipy.signal import butter, filtfilt, find_peaks
 
-# --------------------------------------------------
-# PAGE CONFIGURATION
-# --------------------------------------------------
+# ---------------- PAGE CONFIGURATION ----------------
 
 st.set_page_config(
     page_title="ECG Signal Visualizer",
+    page_icon="",
     layout="wide"
 )
 
 st.title("ECG Signal Visualizer")
+st.caption("Biomedical Signal Processing | ECG Analysis Platform")
 
-st.markdown(
-    "A biomedical signal processing application "
-    "for ECG visualization, noise reduction, "
-    "and heart rate estimation."
-)
+st.markdown("""
+An interactive application for ECG signal generation, visualization,
+filtering and basic heart rate estimation.
+""")
 
-st.divider()
+# ---------------- SIGNAL PROCESSING ----------------
 
-# --------------------------------------------------
-# SIDEBAR SETTINGS
-# --------------------------------------------------
+def filter_ecg(signal, fs, cutoff=40):
+    nyquist = fs / 2
 
-st.sidebar.header("Signal Configuration")
+    if cutoff >= nyquist or len(signal) < 30:
+        return None
 
-heart_rate = st.sidebar.slider(
-    "Simulated Heart Rate (BPM)",
-    min_value=50,
-    max_value=120,
-    value=72
-)
+    b, a = butter(4, cutoff / nyquist, btype="low")
+    return filtfilt(b, a, signal)
 
-noise_level = st.sidebar.slider(
-    "Noise Intensity",
-    min_value=0.0,
-    max_value=0.5,
-    value=0.25,
-    step=0.05
-)
 
-# --------------------------------------------------
-# ECG SIGNAL GENERATION
-# --------------------------------------------------
+def detect_peaks(signal, fs):
+    if len(signal) < fs:
+        return np.array([])
 
-sampling_rate = 500
-duration = 10
+    prominence = max(0.35 * np.std(signal), 0.01)
 
-time = np.arange(
-    0, duration, 1 / sampling_rate
-)
-
-ecg = np.zeros(len(time))
-
-beat_interval = 60 / heart_rate
-
-for beat in np.arange(
-    0.5, duration, beat_interval
-):
-
-    # P wave
-    ecg += 0.15 * np.exp(
-        -((time - (beat - 0.2)) / 0.04)**2
+    peaks, _ = find_peaks(
+        signal,
+        distance=int(0.30 * fs),
+        prominence=prominence
     )
 
-    # Q wave
-    ecg += -0.1 * np.exp(
-        -((time - (beat - 0.04)) / 0.015)**2
-    )
+    return peaks
 
-    # R wave
-    ecg += 1.0 * np.exp(
-        -((time - beat) / 0.012)**2
-    )
 
-    # S wave
-    ecg += -0.25 * np.exp(
-        -((time - (beat + 0.04)) / 0.02)**2
-    )
+def calculate_bpm(peaks, fs):
+    if len(peaks) < 2:
+        return None
 
-    # T wave
-    ecg += 0.3 * np.exp(
-        -((time - (beat + 0.25)) / 0.07)**2
-    )
+    intervals = np.diff(peaks) / fs
 
-# --------------------------------------------------
-# NOISE GENERATION
-# --------------------------------------------------
+    valid_intervals = intervals[
+        (intervals >= 0.30) & (intervals <= 2.0)
+    ]
 
-np.random.seed(42)
+    if len(valid_intervals) == 0:
+        return None
 
-noise = noise_level * np.random.normal(
-    0, 1, len(ecg)
+    return 60 / np.mean(valid_intervals)
+
+
+# ---------------- ECG SIMULATION ----------------
+
+def generate_ecg(fs, duration, heart_rate, noise_level):
+
+    t = np.arange(0, duration, 1 / fs)
+    signal = np.zeros(len(t))
+
+    beat_interval = 60 / heart_rate
+    beat_times = np.arange(0.5, duration, beat_interval)
+
+    for beat in beat_times:
+
+        signal += 0.12 * np.exp(
+            -((t - (beat - 0.20)) / 0.045) ** 2
+        )
+
+        signal += -0.15 * np.exp(
+            -((t - (beat - 0.04)) / 0.012) ** 2
+        )
+
+        signal += 1.0 * np.exp(
+            -((t - beat) / 0.015) ** 2
+        )
+
+        signal += -0.25 * np.exp(
+            -((t - (beat + 0.035)) / 0.015) ** 2
+        )
+
+        signal += 0.30 * np.exp(
+            -((t - (beat + 0.25)) / 0.07) ** 2
+        )
+
+    rng = np.random.default_rng(42)
+    noise = rng.normal(0, noise_level, len(t))
+
+    return t, signal + noise
+
+
+# ---------------- SIDEBAR ----------------
+
+st.sidebar.header("Analysis Settings")
+
+mode = st.sidebar.selectbox(
+    "Select ECG Mode",
+    ["Simulation Mode", "Upload ECG Data"]
 )
 
-noisy_ecg = ecg + noise
+# ---------------- SIMULATION MODE ----------------
 
-# --------------------------------------------------
-# DIGITAL SIGNAL FILTERING
-# --------------------------------------------------
+if mode == "Simulation Mode":
 
-cutoff_frequency = 40
+    st.subheader("ECG Signal Simulation")
 
-b, a = butter(
-    4,
-    cutoff_frequency / (sampling_rate / 2),
-    btype="low"
-)
-
-filtered_ecg = filtfilt(
-    b, a, noisy_ecg
-)
-
-# --------------------------------------------------
-# R-PEAK DETECTION
-# --------------------------------------------------
-
-peaks, _ = find_peaks(
-    filtered_ecg,
-    distance=int(0.45 * sampling_rate),
-    prominence=0.5
-)
-
-if len(peaks) >= 2:
-
-    rr_intervals = np.diff(time[peaks])
-
-    estimated_hr = (
-        60 / np.mean(rr_intervals)
+    heart_rate = st.sidebar.slider(
+        "Heart Rate (BPM)", 40, 150, 75
     )
+
+    noise_level = st.sidebar.slider(
+        "Noise Level", 0.0, 0.5, 0.05, 0.01
+    )
+
+    fs = 500
+    duration = 10
+
+    t, original_signal = generate_ecg(
+        fs, duration, heart_rate, noise_level
+    )
+
+    signal = original_signal
+
+# ---------------- UPLOAD MODE ----------------
 
 else:
-    estimated_hr = 0
 
-# --------------------------------------------------
-# HEART RATE ANALYSIS
-# --------------------------------------------------
+    st.subheader("Upload ECG Dataset")
 
-st.subheader("Signal Analysis")
+    uploaded_file = st.file_uploader(
+        "Upload ECG data in CSV format",
+        type=["csv"]
+    )
+
+    if uploaded_file is None:
+        st.info("Upload a CSV file to begin ECG analysis.")
+        st.stop()
+
+    try:
+        df = pd.read_csv(uploaded_file)
+
+        numeric_columns = df.select_dtypes(
+            include=np.number
+        ).columns.tolist()
+
+        if not numeric_columns:
+            st.error("No numeric ECG signal columns found.")
+            st.stop()
+
+        signal_column = st.selectbox(
+            "Select ECG Signal Column",
+            numeric_columns
+        )
+
+        fs = st.sidebar.number_input(
+            "Sampling Frequency (Hz)",
+            min_value=50,
+            max_value=5000,
+            value=500,
+            step=50
+        )
+
+        signal = df[signal_column].dropna().to_numpy(
+            dtype=float
+        )
+
+        signal = signal[np.isfinite(signal)]
+
+        if len(signal) < fs:
+            st.error(
+                "Please upload at least one second of valid ECG data."
+            )
+            st.stop()
+
+        t = np.arange(len(signal)) / fs
+
+        st.success("ECG dataset uploaded successfully.")
+
+        st.write("Dataset Preview")
+        st.dataframe(df.head(10), use_container_width=True)
+
+    except Exception as e:
+        st.error(f"Unable to read CSV file: {e}")
+        st.stop()
+
+# ---------------- SIGNAL ANALYSIS ----------------
+
+filtered_signal = filter_ecg(signal, fs)
+
+if filtered_signal is None:
+    st.error(
+        "Signal is too short or sampling frequency is insufficient "
+        "for the selected filter."
+    )
+    st.stop()
+
+peaks = detect_peaks(filtered_signal, fs)
+bpm = calculate_bpm(peaks, fs)
+
+# ---------------- RESULTS ----------------
+
+st.divider()
+st.subheader("ECG Analysis Results")
 
 col1, col2, col3 = st.columns(3)
 
-col1.metric(
-    "Estimated Heart Rate",
-    f"{estimated_hr:.1f} BPM"
-)
+with col1:
+    st.metric(
+        "Estimated Heart Rate",
+        f"{bpm:.1f} BPM" if bpm is not None else "Unavailable"
+    )
 
-col2.metric(
-    "Detected R-Peaks",
-    len(peaks)
-)
+with col2:
+    st.metric(
+        "Detected R-Peaks",
+        len(peaks)
+    )
 
-col3.metric(
-    "Sampling Frequency",
-    f"{sampling_rate} Hz"
-)
+with col3:
+    st.metric(
+        "Sampling Frequency",
+        f"{fs} Hz"
+    )
+
+# ---------------- WAVEFORM ----------------
 
 st.divider()
+st.subheader("ECG Waveform Visualization")
 
-# --------------------------------------------------
-# FILTERED ECG VISUALIZATION
-# --------------------------------------------------
+fig, ax = plt.subplots(figsize=(12, 4))
+
+ax.plot(t, signal, linewidth=0.8, label="Original ECG")
+ax.set_xlabel("Time (seconds)")
+ax.set_ylabel("Amplitude")
+ax.set_title("Original ECG Signal")
+ax.grid(True, alpha=0.3)
+ax.legend()
+
+st.pyplot(fig)
+plt.close(fig)
+
+# ---------------- FILTERED SIGNAL ----------------
 
 st.subheader("Filtered ECG Signal")
 
 fig, ax = plt.subplots(figsize=(12, 4))
 
 ax.plot(
-    time,
-    filtered_ecg,
-    linewidth=1,
+    t,
+    filtered_signal,
+    linewidth=0.9,
     label="Filtered ECG"
 )
 
-ax.scatter(
-    time[peaks],
-    filtered_ecg[peaks],
-    color="red",
-    s=25,
-    label="Detected R-Peaks",
-    zorder=3
-)
+if len(peaks) > 0:
+    ax.scatter(
+        t[peaks],
+        filtered_signal[peaks],
+        color="red",
+        s=20,
+        label="Detected R-Peaks"
+    )
 
 ax.set_xlabel("Time (seconds)")
-ax.set_ylabel("Amplitude (a.u.)")
-ax.set_title("ECG Waveform and R-Peak Detection")
-
+ax.set_ylabel("Amplitude")
+ax.set_title("Filtered ECG with R-Peak Detection")
+ax.grid(True, alpha=0.3)
 ax.legend()
-ax.grid(alpha=0.3)
 
 st.pyplot(fig)
 plt.close(fig)
 
-# --------------------------------------------------
-# SIGNAL COMPARISON
-# --------------------------------------------------
+# ---------------- SIGNAL COMPARISON ----------------
 
-st.subheader("Signal Processing Comparison")
+st.subheader("Original vs Filtered Signal")
 
-fig2, ax2 = plt.subplots(figsize=(12, 4))
+fig, ax = plt.subplots(figsize=(12, 4))
 
-ax2.plot(
-    time,
-    noisy_ecg,
-    alpha=0.4,
-    linewidth=0.8,
-    label="Noisy ECG"
+ax.plot(
+    t, signal,
+    alpha=0.6,
+    linewidth=0.7,
+    label="Original Signal"
 )
 
-ax2.plot(
-    time,
-    filtered_ecg,
+ax.plot(
+    t, filtered_signal,
     linewidth=1,
-    label="Filtered ECG"
+    label="Filtered Signal"
 )
 
-ax2.set_xlabel("Time (seconds)")
-ax2.set_ylabel("Amplitude (a.u.)")
-ax2.set_title("Noisy and Filtered ECG Comparison")
+ax.set_xlabel("Time (seconds)")
+ax.set_ylabel("Amplitude")
+ax.set_title("Signal Processing Comparison")
+ax.grid(True, alpha=0.3)
+ax.legend()
 
-ax2.legend()
-ax2.grid(alpha=0.3)
+st.pyplot(fig)
+plt.close(fig)
 
-st.pyplot(fig2)
-plt.close(fig2)
+# ---------------- EDUCATIONAL INFORMATION ----------------
 
-# --------------------------------------------------
-# PROJECT INFORMATION
-# --------------------------------------------------
+st.divider()
 
-with st.expander("About this application"):
+with st.expander("About This Application"):
 
-    st.write(
-        "This application demonstrates basic "
-        "biomedical signal processing using "
-        "simulated electrocardiogram data."
-    )
+    st.write("""
+    This application demonstrates fundamental ECG signal processing.
 
-    st.write(
-        "Processing techniques include signal "
-        "generation, artificial noise addition, "
-        "Butterworth low-pass filtering, "
-        "R-peak detection and heart rate estimation."
-    )
+    **Implemented techniques:**
 
-    st.write(
-        "This educational prototype is not "
-        "intended for clinical diagnosis."
-    )
+    - ECG signal simulation
+    - CSV-based ECG data upload
+    - Butterworth low-pass filtering
+    - R-peak detection
+    - Heart rate estimation
+    - ECG waveform visualization
+
+    The application is intended for educational and
+    biomedical engineering demonstration purposes.
+    It is not a medical diagnostic tool.
+    """)
 
 st.caption(
-    "ECG Signal Visualizer | "
-    "Developed using Python, NumPy, SciPy, "
-    "Matplotlib and Streamlit"
-)
+    "ECG Signal Visualizer | Biomedical Engineering Project"
+    )
+    
